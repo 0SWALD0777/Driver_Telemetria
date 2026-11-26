@@ -1,0 +1,48 @@
+{
+  "name": "electron-modbus-monitor",
+  "version": "1.0.0",
+  "description": "Aplicacion de escritorio para configurar, crear y visualizar variables TCP (Holding Registers) de forma local.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "dist": "electron-builder"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "bootstrap": "^5.3.3",
+    "modbus-serial": "^8.0.17",
+    "tabulator-tables": "^6.3.0"
+  },
+  "devDependencies": {
+    "electron": "^43.3.0",
+    "electron-builder": "^26.15.3"
+  },
+  "build": {
+    "appId": "com.local.electron-modbus-monitor",
+    "productName": "TCP Monitor",
+    "npmRebuild": false,
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "node_modules/**/*",
+      "!node_modules/electron-builder/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "icon": "assets/img/log.png",
+    "win": {
+      "target": "nsis",
+      "icon": "assets/icons/log.ico"
+    },
+    "linux": {
+      "target": "AppImage"
+    },
+    "mac": {
+      "target": "dmg"
+    }
+  }
+}
