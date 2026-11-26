@@ -1,4 +1,5 @@
 const jsonStorageService = require('./jsonStorageService');
+const connectionService = require('./connectionService');
 const { validateVariable } = require('../utils/validation');
 const logger = require('../utils/logger');
 
@@ -6,7 +7,12 @@ const VARIABLES_FILE = 'variables.json';
 const DEFAULT_VARIABLES = [];
 
 function readAll() {
-  return jsonStorageService.readJsonFile(VARIABLES_FILE, DEFAULT_VARIABLES);
+  const result = jsonStorageService.readJsonFile(VARIABLES_FILE, DEFAULT_VARIABLES);
+  return { ...result, data: Array.isArray(result.data) ? result.data : [] };
+}
+
+function currentConnectionIds() {
+  return connectionService.list().connections.map((c) => c.id);
 }
 
 function writeAll(variables) {
@@ -27,6 +33,7 @@ function generateId(existingVariables) {
 function normalize(input, id) {
   return {
     id,
+    conexionId: String(input.conexionId).trim(),
     nombre: String(input.nombre).trim(),
     direccionRegistro: Number(input.direccionRegistro),
     cantidadRegistros: Number(input.cantidadRegistros),
@@ -48,7 +55,7 @@ function list() {
 
 function create(input) {
   const { data: variables } = readAll();
-  const { valid, errors } = validateVariable(input, variables, null);
+  const { valid, errors } = validateVariable(input, variables, null, currentConnectionIds());
   if (!valid) {
     return { success: false, errors };
   }
@@ -71,7 +78,7 @@ function update(input) {
     return { success: false, errors: ['La variable no existe o ya fue eliminada.'] };
   }
 
-  const { valid, errors } = validateVariable(input, variables, input.id);
+  const { valid, errors } = validateVariable(input, variables, input.id, currentConnectionIds());
   if (!valid) {
     return { success: false, errors };
   }
@@ -84,12 +91,12 @@ function update(input) {
 }
 
 /**
- * Reemplaza todas las variables por un lote nuevo (usado al importar una
- * configuracion). Cada variable se valida contra las ya aceptadas dentro
- * de este mismo lote, para detectar nombres duplicados en el archivo
- * importado. Si alguna variable es invalida, no se escribe nada.
+ * Valida un lote completo de variables (usado al importar) SIN escribirlo.
+ * Cada variable se valida contra las ya aceptadas dentro de este mismo
+ * lote (nombres duplicados por conexion) y contra la lista de conexiones
+ * que se van a importar junto con ellas.
  */
-function replaceAll(inputVariables) {
+function prepareAll(inputVariables, connectionIds) {
   if (!Array.isArray(inputVariables)) {
     return { success: false, errors: ['El archivo no contiene una lista de variables válida.'] };
   }
@@ -97,7 +104,7 @@ function replaceAll(inputVariables) {
   const accepted = [];
   for (let i = 0; i < inputVariables.length; i += 1) {
     const item = inputVariables[i];
-    const { valid, errors } = validateVariable(item, accepted, null);
+    const { valid, errors } = validateVariable(item, accepted, null, connectionIds);
     if (!valid) {
       const nombre = item && item.nombre ? item.nombre : `#${i + 1}`;
       return { success: false, errors: [`Variable "${nombre}": ${errors.join(' ')}`] };
@@ -110,8 +117,6 @@ function replaceAll(inputVariables) {
     accepted.push(normalize(item, id));
   }
 
-  writeAll(accepted);
-  logger.info(`Se importaron ${accepted.length} variable(s), reemplazando la lista anterior.`);
   return { success: true, variables: accepted };
 }
 
@@ -128,4 +133,4 @@ function remove(id) {
   return { success: true };
 }
 
-module.exports = { list, create, update, remove, replaceAll };
+module.exports = { list, create, update, remove, prepareAll, writeAll };

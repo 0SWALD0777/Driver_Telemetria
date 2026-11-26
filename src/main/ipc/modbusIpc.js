@@ -1,12 +1,19 @@
 const { ipcMain } = require('electron');
-const jsonStorageService = require('../services/jsonStorageService');
+const connectionService = require('../services/connectionService');
 const modbusService = require('../services/modbusService');
 const variableService = require('../services/variableService');
 const { validateModbusConfig } = require('../utils/validation');
 const logger = require('../utils/logger');
 
-const CONFIG_FILE = 'modbus-config.json';
-const DEFAULT_CONFIG = { ip: '192.168.1.100', port: 502, unitId: 1, timeout: 3000 };
+const ENDPOINT_FIELDS = ['ip', 'port', 'unitId', 'timeout'];
+
+function loadConnections() {
+  return connectionService.list().connections;
+}
+
+function overview() {
+  return modbusService.getOverview(loadConnections());
+}
 
 function sanitizeConfig(config) {
   return {
@@ -17,90 +24,118 @@ function sanitizeConfig(config) {
   };
 }
 
-function readStoredConfig() {
-  return jsonStorageService.readJsonFile(CONFIG_FILE, DEFAULT_CONFIG);
+function registerConnectionsIpc() {
+  ipcMain.handle('connections:list', () => connectionService.list());
+
+  ipcMain.handle('connections:create', (event, input) => connectionService.create(input));
+
+  ipcMain.handle('connections:update', async (event, input) => {
+    const result = connectionService.update(input);
+    if (!result.success) {
+      return result;
+    }
+
+    // Si cambio la direccion del equipo y la conexion estaba activa, se
+    // reconecta con los datos nuevos para no seguir leyendo el equipo viejo.
+    const { connection, previous } = result;
+    const wasActive = ['connected', 'connecting'].includes(modbusService.getStatus(previous).status);
+    const endpointChanged = ENDPOINT_FIELDS.some((k) => previous[k] !== connection[k]);
+    if (wasActive && endpointChanged) {
+      await modbusService.disconnect(connection.id);
+      try {
+        await modbusService.connect(connection);
+      } catch (err) {
+        // El estado de la sesion ya refleja el error.
+      }
+    }
+    return { success: true, connection, overview: overview() };
+  });
+
+  ipcMain.handle('connections:delete', async (event, id) => {
+    const { variables } = variableService.list();
+    const assigned = variables.filter((v) => v.conexionId === id).length;
+    if (assigned > 0) {
+      return {
+        success: false,
+        errors: [`No se puede eliminar: la conexión tiene ${assigned} variable(s) asignada(s). Elimínalas o cámbialas de conexión primero.`]
+      };
+    }
+    const result = connectionService.remove(id);
+    if (!result.success) {
+      return result;
+    }
+    await modbusService.removeSession(id);
+    return { success: true };
+  });
 }
 
 function registerModbusIpc() {
-  ipcMain.handle('modbus:get-config', () => {
-    const { data, recovered, recoveryMessage } = readStoredConfig();
-    return { config: data, recovered, recoveryMessage };
-  });
+  registerConnectionsIpc();
 
-  ipcMain.handle('modbus:save-config', (event, config) => {
+  // Prueba unos parametros de red (guardados o no) con una conexion temporal.
+  ipcMain.handle('modbus:test-connection', async (event, config) => {
     const { valid, errors } = validateModbusConfig(config);
-    if (!valid) {
-      return { success: false, errors };
-    }
-    const sanitized = sanitizeConfig(config);
-    jsonStorageService.writeJsonFile(CONFIG_FILE, sanitized);
-    logger.info(`Configuración Modbus guardada: ${JSON.stringify(sanitized)}`);
-    return { success: true, config: sanitized };
-  });
-
-  ipcMain.handle('modbus:test-connection', async () => {
-    const { data } = readStoredConfig();
-    const { valid, errors } = validateModbusConfig(data);
     if (!valid) {
       return { success: false, message: 'Configuración incompleta o inválida: ' + errors.join(' ') };
     }
-    const result = await modbusService.testConnection(sanitizeConfig(data));
-    logger.info(`Prueba de conexión ${data.ip}:${data.port} -> ${result.success ? 'OK' : 'FALLÓ (' + result.message + ')'}`);
+    const sanitized = sanitizeConfig(config);
+    const result = await modbusService.testConnection(sanitized);
+    logger.info(`Prueba de conexión ${sanitized.ip}:${sanitized.port} -> ${result.success ? 'OK' : 'FALLÓ (' + result.message + ')'}`);
     return result;
   });
 
-  ipcMain.handle('modbus:connect', async () => {
-    const { data } = readStoredConfig();
-    const { valid, errors } = validateModbusConfig(data);
-    if (!valid) {
-      return { success: false, errors, status: modbusService.getStatus() };
+  ipcMain.handle('modbus:connect', async (event, id) => {
+    const connection = connectionService.get(id);
+    if (!connection) {
+      return { success: false, errors: ['La conexión no existe o ya fue eliminada.'], overview: overview() };
     }
     try {
-      const status = await modbusService.connect(sanitizeConfig(data));
-      return { success: true, status };
+      await modbusService.connect(connection);
+      return { success: true, overview: overview() };
     } catch (err) {
-      return { success: false, errors: [err.message], status: modbusService.getStatus() };
+      return { success: false, errors: [err.message], overview: overview() };
     }
   });
 
-  ipcMain.handle('modbus:disconnect', async () => {
-    const status = await modbusService.disconnect();
-    logger.info('Conexión Modbus cerrada por el usuario.');
-    return { success: true, status };
+  ipcMain.handle('modbus:connect-all', async () => {
+    const connections = loadConnections();
+    const outcomes = await Promise.allSettled(connections.map((c) => modbusService.connect(c)));
+    const errors = outcomes
+      .map((o, i) => (o.status === 'rejected' ? `${connections[i].nombre}: ${o.reason.message}` : null))
+      .filter(Boolean);
+    return { success: errors.length === 0, errors, overview: overview() };
   });
 
-  ipcMain.handle('modbus:get-status', () => {
-    return modbusService.getStatus();
+  ipcMain.handle('modbus:disconnect', async (event, id) => {
+    await modbusService.disconnect(id);
+    const connection = connectionService.get(id);
+    logger.info(`Conexión Modbus ${connection ? `"${connection.nombre}"` : id} cerrada por el usuario.`);
+    return { success: true, overview: overview() };
   });
+
+  ipcMain.handle('modbus:disconnect-all', async () => {
+    await modbusService.disconnectAll();
+    logger.info('Todas las conexiones Modbus cerradas por el usuario.');
+    return { success: true, overview: overview() };
+  });
+
+  ipcMain.handle('modbus:get-status', () => overview());
 
   ipcMain.handle('modbus:read-variables', async () => {
-    // Reconexion automatica: solo si la conexion se perdio de forma
-    // inesperada (no si el usuario desconecto explicitamente).
-    if (modbusService.shouldAttemptReconnect()) {
-      const { data: config } = readStoredConfig();
-      const { valid } = validateModbusConfig(config);
-      if (valid) {
-        try {
-          await modbusService.connect(sanitizeConfig(config));
-          logger.info('Reconexión automática exitosa tras una pérdida de conexión.');
-        } catch (err) {
-          logger.error(`Intento de reconexión automática falló: ${err.message}`);
-        }
-      }
-    }
-
-    const status = modbusService.getStatus();
-    if (status.status !== 'connected') {
-      return { success: false, message: 'No hay una conexión Modbus activa.', status };
-    }
+    const connections = loadConnections();
     try {
       const { variables } = variableService.list();
-      const enabled = variables.filter((v) => v.habilitada);
-      const results = await modbusService.readVariables(enabled);
-      return { success: true, timestamp: new Date().toISOString(), results, status: modbusService.getStatus() };
+      const { attempted, results, overview: ov } = await modbusService.readAll(connections, variables);
+      if (!attempted) {
+        const message = connections.length === 0
+          ? 'No hay conexiones configuradas.'
+          : 'No hay ninguna conexión Modbus activa con variables habilitadas.';
+        return { success: false, message, results, overview: ov };
+      }
+      return { success: true, timestamp: new Date().toISOString(), results, overview: ov };
     } catch (err) {
       logger.error(`Fallo general al leer variables: ${err.message}`);
-      return { success: false, message: err.message, status: modbusService.getStatus() };
+      return { success: false, message: err.message, overview: overview() };
     }
   });
 }

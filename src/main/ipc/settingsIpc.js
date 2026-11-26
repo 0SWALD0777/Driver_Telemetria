@@ -1,6 +1,7 @@
 const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
 const settingsExportService = require('../services/settingsExportService');
+const modbusService = require('../services/modbusService');
 const logger = require('../utils/logger');
 
 function registerSettingsIpc() {
@@ -50,7 +51,11 @@ function registerSettingsIpc() {
       const result = settingsExportService.applyImportedBundle(bundle);
       if (!result.success) {
         logger.error(`Importación de configuración rechazada: ${(result.errors || []).join(' ')}`);
+        return result;
       }
+      // Las conexiones importadas pueden apuntar a otros equipos: se cierran
+      // todas las sesiones para que se vuelva a conectar con los datos nuevos.
+      await modbusService.clearSessions();
       return result;
     } catch (err) {
       logger.error(`Error al importar configuración: ${err.message}`);

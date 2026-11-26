@@ -20,7 +20,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (window.electronAPI && typeof window.electronAPI.getModbusStatus === 'function') {
     window.electronAPI.getModbusStatus()
-      .then((status) => StatusIndicator.applyGlobal(status.status, status.status === 'error' ? status.lastError : null))
+      .then((overview) => StatusIndicator.applyGlobalSummary(overview.summary))
       .catch(() => {});
   }
 });
+
+/**
+ * Avisa a todas las pantallas que cambiaron las conexiones o variables
+ * (alta, edicion, borrado, importacion), para que se recarguen: tabla de
+ * conexiones (conteo de variables), tabla de variables (nombres de grupo),
+ * columnas del monitor / valores en vivo y el dashboard.
+ */
+function notifyConfigChanged() {
+  if (typeof ModbusConfigView !== 'undefined') ModbusConfigView.reload();
+  if (typeof VariablesView !== 'undefined') VariablesView.reload();
+  if (typeof RealtimeMonitorView !== 'undefined') RealtimeMonitorView.refreshColumns();
+  if (typeof Dashboard !== 'undefined') Dashboard.refresh();
+}

@@ -1,6 +1,6 @@
 {
   "name": "electron-modbus-monitor",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Aplicacion de escritorio para configurar, crear y visualizar variables TCP (Holding Registers) de forma local.",
   "main": "main.js",
   "scripts": {

@@ -31,7 +31,7 @@ const LiveValuesView = (() => {
       // Altura fija: evita que el contenedor cambie de tamaño en cada
       // actualizacion, lo que dispara el ResizeObserver interno de
       // Tabulator y reinicia el scroll horizontal del usuario.
-      height: '140px',
+      height: '160px',
       layout: 'fitColumns',
       placeholder: 'Sin variables habilitadas',
       data: [],
@@ -48,28 +48,28 @@ const LiveValuesView = (() => {
       `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
 
-  function updateStatusUI(status) {
-    const detail = status.status === 'error' ? status.lastError : null;
-    StatusIndicator.apply(
+  function updateStatusUI(overview) {
+    if (!overview || !overview.summary) return;
+    StatusIndicator.applySummary(
       document.getElementById('live-status-dot'),
       document.getElementById('live-status-text'),
-      status.status,
-      detail
+      overview.summary
     );
   }
 
   /**
-   * Reconstruye las columnas (una por variable habilitada). La llama
-   * RealtimeMonitorView cada vez que reconstruye las suyas.
+   * Reconstruye las columnas (una por variable habilitada, agrupadas por
+   * conexion). La llama RealtimeMonitorView cada vez que reconstruye las suyas.
    */
-  function rebuildColumns(enabledVariables) {
+  function rebuildColumns(enabledVariables, connections) {
     if (!table) return;
     table.setColumns(
       VariableColumns.build(
         enabledVariables,
         { title: 'Última actualización', field: 'tiempo', width: 200, hozAlign: 'center', headerHozAlign: 'center' },
         'center',
-        'center'
+        'center',
+        connections
       )
     );
   }
@@ -85,16 +85,16 @@ const LiveValuesView = (() => {
    */
   function update(response) {
     if (!table) return;
-    if (response.status) {
-      updateStatusUI(response.status);
-    }
+    updateStatusUI(response.overview);
     if (!response.success) {
       return;
     }
 
     const successfulResults = response.results.filter((r) => r.ok);
     if (successfulResults.length === 0) {
-      // Se perdio la comunicacion: se deja la ultima fila conocida tal cual.
+      // Se perdio la comunicacion con todos los equipos: se deja la ultima
+      // fila conocida tal cual. Si solo un equipo cae, sus columnas
+      // conservan el ultimo valor y las demas se siguen actualizando.
       return;
     }
 

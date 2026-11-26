@@ -1,6 +1,7 @@
 /**
- * Modulo Variables. CRUD completo sobre variables Modbus: tabla Tabulator,
- * modal de alta/edicion y modal de confirmacion de borrado. Toda la
+ * Modulo Variables. CRUD completo sobre variables Modbus: tabla Tabulator
+ * agrupada por conexion, filtro por conexion, modal de alta/edicion (cada
+ * variable pertenece a una conexion) y modal de confirmacion de borrado. Toda la
  * validacion se repite en el proceso principal (variablesIpc), este modulo
  * solo hace una validacion temprana para dar feedback inmediato al usuario.
  */
@@ -22,13 +23,21 @@ const VariablesView = (() => {
   let formModal = null;
   let deleteModal = null;
   let pendingDeleteId = null;
+  let connections = [];
+  let connectionNames = new Map(); // conexionId -> nombre
 
   function render() {
     const container = document.querySelector('#view-variables .container-fluid');
     container.innerHTML = `
-      <div class="d-flex justify-content-between align-items-center mb-3">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <h5 class="m-0">Variables registradas</h5>
-        <button type="button" class="btn btn-primary" id="btn-new-variable">+ Nueva variable</button>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <label for="var-filter-conexion" class="form-label m-0 small text-muted">Conexión</label>
+          <select class="form-select form-select-sm w-auto" id="var-filter-conexion">
+            <option value="">Todas</option>
+          </select>
+          <button type="button" class="btn btn-primary" id="btn-new-variable">+ Nueva variable</button>
+        </div>
       </div>
       <div id="variables-alert" class="alert d-none" role="alert"></div>
       <div id="variables-table" class="card border-0 shadow-sm"></div>
@@ -43,6 +52,11 @@ const VariablesView = (() => {
               </div>
               <div class="modal-body">
                 <input type="hidden" id="var-id" />
+                <div class="mb-3">
+                  <label for="var-conexion" class="form-label">Conexión (equipo)</label>
+                  <select class="form-select" id="var-conexion" required></select>
+                  <div class="form-text">Equipo Modbus del que se leerá esta variable.</div>
+                </div>
                 <div class="mb-3">
                   <label for="var-nombre" class="form-label">Nombre</label>
                   <input type="text" class="form-control" id="var-nombre" required />
@@ -148,12 +162,19 @@ const VariablesView = (() => {
       layout: 'fitColumns',
       placeholder: 'Sin variables registradas',
       data: [],
+      // Agrupa las variables bajo el nombre de su conexion.
+      groupBy: 'conexionId',
+      groupHeader: (value, count) => {
+        const nombre = connectionNames.get(value);
+        const title = nombre ? escapeHtml(nombre) : '<em>Sin conexión</em>';
+        return `${title} <span class="text-muted fw-normal ms-1">(${count} variable${count === 1 ? '' : 's'})</span>`;
+      },
       columns: [
-        { title: 'Nombre', field: 'nombre', minWidth: 130 },
+        { title: 'Nombre', field: 'nombre', minWidth: 130, formatter: (cell) => escapeHtml(cell.getValue()) },
         { title: 'Dirección', field: 'direccionRegistro', hozAlign: 'right', width: 100 },
         { title: 'Cant.', field: 'cantidadRegistros', hozAlign: 'right', width: 70 },
         { title: 'Tipo', field: 'tipo', width: 90 },
-        { title: 'Unidad', field: 'unidadMedida', width: 90 },
+        { title: 'Unidad', field: 'unidadMedida', width: 90, formatter: (cell) => escapeHtml(cell.getValue()) },
         { title: 'Factor', field: 'factorEscala', hozAlign: 'right', width: 80 },
         { title: 'Decimales', field: 'decimales', hozAlign: 'right', width: 95 },
         {
@@ -261,6 +282,34 @@ const VariablesView = (() => {
     }
   }
 
+  /**
+   * Rellena el selector de conexion del formulario y el filtro de la
+   * tabla con las conexiones actuales, conservando la seleccion previa.
+   */
+  function populateConnectionSelects() {
+    const filter = document.getElementById('var-filter-conexion');
+    const previousFilter = filter.value;
+    filter.innerHTML = '<option value="">Todas</option>';
+    const formSelect = document.getElementById('var-conexion');
+    formSelect.innerHTML = '';
+    connections.forEach((c) => {
+      filter.appendChild(new Option(c.nombre, c.id));
+      formSelect.appendChild(new Option(`${c.nombre} (${c.ip}:${c.port}, ID ${c.unitId})`, c.id));
+    });
+    filter.value = connectionNames.has(previousFilter) ? previousFilter : '';
+    applyFilter();
+  }
+
+  function applyFilter() {
+    if (!table) return;
+    const value = document.getElementById('var-filter-conexion').value;
+    if (value) {
+      table.setFilter('conexionId', '=', value);
+    } else {
+      table.clearFilter();
+    }
+  }
+
   function resetForm() {
     document.getElementById('variable-form').reset();
     document.getElementById('var-id').value = '';
@@ -276,6 +325,8 @@ const VariablesView = (() => {
 
   function fillForm(variable) {
     document.getElementById('var-id').value = variable.id;
+    // Si la conexion de la variable ya no existe, se obliga a elegir otra.
+    document.getElementById('var-conexion').value = connectionNames.has(variable.conexionId) ? variable.conexionId : '';
     document.getElementById('var-nombre').value = variable.nombre;
     document.getElementById('var-direccion').value = variable.direccionRegistro;
     document.getElementById('var-tipo').value = variable.tipo;
@@ -294,6 +345,7 @@ const VariablesView = (() => {
   function readForm() {
     return {
       id: document.getElementById('var-id').value || null,
+      conexionId: document.getElementById('var-conexion').value,
       nombre: document.getElementById('var-nombre').value.trim(),
       direccionRegistro: Number(document.getElementById('var-direccion').value),
       cantidadRegistros: Number(document.getElementById('var-cantidad').value),
@@ -310,6 +362,9 @@ const VariablesView = (() => {
 
   function clientSideErrors(variable) {
     const errors = [];
+    if (!variable.conexionId) {
+      errors.push('Selecciona la conexión a la que pertenece la variable.');
+    }
     if (!variable.nombre) {
       errors.push('El nombre no puede estar vacío.');
     }
@@ -341,8 +396,19 @@ const VariablesView = (() => {
   async function loadVariables() {
     hideListAlert();
     try {
-      const { variables, recovered, recoveryMessage } = await window.electronAPI.listVariables();
-      table.setData(variables);
+      const [connResponse, { variables, recovered, recoveryMessage }] = await Promise.all([
+        window.electronAPI.listConnections(),
+        window.electronAPI.listVariables()
+      ]);
+      connections = connResponse.connections || [];
+      connectionNames = new Map(connections.map((c) => [c.id, c.nombre]));
+      populateConnectionSelects();
+      // Ordena por el orden de las conexiones para que los grupos salgan
+      // en el mismo orden que en la pantalla Conexiones.
+      const order = new Map(connections.map((c, i) => [c.id, i]));
+      const rank = (v) => (order.has(v.conexionId) ? order.get(v.conexionId) : Number.MAX_SAFE_INTEGER);
+      const sorted = [...variables].sort((a, b) => rank(a) - rank(b));
+      await table.setData(sorted);
       if (recovered) {
         showListAlert(recoveryMessage, 'warning');
       }
@@ -352,7 +418,14 @@ const VariablesView = (() => {
   }
 
   function openCreateModal() {
+    if (connections.length === 0) {
+      showListAlert('Primero crea una conexión en "Configuración de Conexión": cada variable debe pertenecer a un equipo.', 'warning');
+      return;
+    }
     resetForm();
+    // Preselecciona la conexion del filtro activo (o la primera).
+    const filterValue = document.getElementById('var-filter-conexion').value;
+    document.getElementById('var-conexion').value = filterValue || connections[0].id;
     document.getElementById('variable-modal-title').textContent = 'Nueva variable';
     formModal.show();
   }
@@ -394,7 +467,7 @@ const VariablesView = (() => {
 
       formModal.hide();
       showListAlert(variable.id ? 'Variable actualizada correctamente.' : 'Variable creada correctamente.', 'success');
-      await loadVariables();
+      notifyConfigChanged();
     } catch (err) {
       showFormAlert('Error inesperado al guardar: ' + err.message);
     } finally {
@@ -411,7 +484,7 @@ const VariablesView = (() => {
       deleteModal.hide();
       if (result.success) {
         showListAlert('Variable eliminada correctamente.', 'success');
-        await loadVariables();
+        notifyConfigChanged();
       } else {
         showListAlert((result.errors || ['No se pudo eliminar la variable.']).join(' '), 'danger');
       }
@@ -427,7 +500,7 @@ const VariablesView = (() => {
     try {
       const result = await window.electronAPI.updateVariable({ ...variable, habilitada: !variable.habilitada });
       if (result.success) {
-        await loadVariables();
+        notifyConfigChanged();
       } else {
         showListAlert((result.errors || ['No se pudo cambiar el estado de la variable.']).join(' '), 'danger');
       }
@@ -438,6 +511,7 @@ const VariablesView = (() => {
 
   function attachHandlers() {
     document.getElementById('btn-new-variable').addEventListener('click', openCreateModal);
+    document.getElementById('var-filter-conexion').addEventListener('change', applyFilter);
     document.getElementById('var-tipo').addEventListener('change', updateCantidadFromTipo);
     document.getElementById('var-operacion').addEventListener('change', updateOperandState);
     document.getElementById('variable-form').addEventListener('submit', handleFormSubmit);
@@ -451,8 +525,12 @@ const VariablesView = (() => {
     // Tabulator calcula el layout con la altura del contenedor: si la
     // tabla recibe datos mientras la pestaña está oculta (d-none), las
     // filas no se pintan hasta forzar un recalculo al mostrarla.
+    // Al entrar se recargan las conexiones por si se crearon o
+    // renombraron desde la pantalla Conexiones.
     Navigation.onShow('variables', () => {
-      if (table && tableReady) table.redraw(true);
+      loadVariables().then(() => {
+        if (table && tableReady) table.redraw(true);
+      });
     });
   }
 

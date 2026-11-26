@@ -48,6 +48,48 @@ function validateModbusConfig(config) {
   return { valid: errors.length === 0, errors };
 }
 
+/**
+ * Valida una conexion Modbus con nombre (una de las varias que puede tener
+ * la app). Ademas de los parametros de red, exige un nombre unico y evita
+ * dos conexiones identicas (misma IP, puerto y Unit ID).
+ *
+ * @param {Object} connection la conexion a validar.
+ * @param {Array} existingConnections conexiones actuales (para chequear duplicados).
+ * @param {string|null} excludeId id a excluir del chequeo de duplicados (uso en edicion).
+ */
+function validateConnection(connection, existingConnections, excludeId) {
+  if (!connection || typeof connection !== 'object') {
+    return { valid: false, errors: ['La conexión recibida no es válida.'] };
+  }
+
+  const errors = [];
+  const others = (existingConnections || []).filter((c) => c.id !== excludeId);
+
+  const nombre = typeof connection.nombre === 'string' ? connection.nombre.trim() : '';
+  if (!nombre) {
+    errors.push('El nombre de la conexión no puede estar vacío.');
+  } else if (nombre.length > 60) {
+    errors.push('El nombre de la conexión no puede tener más de 60 caracteres.');
+  } else if (others.some((c) => String(c.nombre).trim().toLowerCase() === nombre.toLowerCase())) {
+    errors.push(`Ya existe una conexión con el nombre "${nombre}".`);
+  }
+
+  const base = validateModbusConfig(connection);
+  errors.push(...base.errors);
+
+  if (base.valid) {
+    const ip = String(connection.ip).trim();
+    const port = Number(connection.port);
+    const unitId = Number(connection.unitId);
+    const twin = others.find((c) => String(c.ip).trim() === ip && Number(c.port) === port && Number(c.unitId) === unitId);
+    if (twin) {
+      errors.push(`La conexión "${twin.nombre}" ya usa ${ip}:${port} con Unit ID ${unitId}.`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
 const VALID_VARIABLE_TYPES = ['int16', 'uint16', 'int32', 'uint32', 'float32'];
 const VALID_WORD_ORDERS = ['normal', 'swap_words', 'swap_bytes', 'swap_words_bytes'];
 const VALID_EXTRA_OPERATIONS = ['ninguna', 'suma', 'resta', 'multiplicacion', 'division'];
@@ -68,12 +110,21 @@ const TYPE_MIN_REGISTERS = {
  * @param {Object} variable la variable a validar.
  * @param {Array} existingVariables lista actual de variables (para chequear nombres duplicados).
  * @param {string|null} excludeId id a excluir del chequeo de duplicados (uso en edicion).
+ * @param {Array<string>} connectionIds ids de las conexiones existentes; la variable debe
+ *   pertenecer a una de ellas. El nombre solo debe ser unico dentro de su conexion.
  */
-function validateVariable(variable, existingVariables, excludeId) {
+function validateVariable(variable, existingVariables, excludeId, connectionIds) {
   const errors = [];
 
   if (!variable || typeof variable !== 'object') {
     return { valid: false, errors: ['La variable recibida no es válida.'] };
+  }
+
+  const conexionId = typeof variable.conexionId === 'string' ? variable.conexionId.trim() : '';
+  if (!conexionId) {
+    errors.push('Selecciona la conexión a la que pertenece la variable.');
+  } else if (Array.isArray(connectionIds) && !connectionIds.includes(conexionId)) {
+    errors.push('La conexión seleccionada no existe.');
   }
 
   const nombre = typeof variable.nombre === 'string' ? variable.nombre.trim() : '';
@@ -81,10 +132,12 @@ function validateVariable(variable, existingVariables, excludeId) {
     errors.push('El nombre de la variable no puede estar vacío.');
   } else {
     const duplicada = (existingVariables || []).some(
-      (v) => v.id !== excludeId && v.nombre.trim().toLowerCase() === nombre.toLowerCase()
+      (v) => v.id !== excludeId &&
+        v.conexionId === conexionId &&
+        String(v.nombre).trim().toLowerCase() === nombre.toLowerCase()
     );
     if (duplicada) {
-      errors.push(`Ya existe una variable con el nombre "${nombre}".`);
+      errors.push(`Ya existe una variable con el nombre "${nombre}" en esta conexión.`);
     }
   }
 
@@ -135,6 +188,7 @@ function validateVariable(variable, existingVariables, excludeId) {
 module.exports = {
   isValidIp,
   validateModbusConfig,
+  validateConnection,
   validateVariable,
   VALID_VARIABLE_TYPES,
   VALID_WORD_ORDERS,

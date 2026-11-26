@@ -1,8 +1,10 @@
 /**
  * Modulo Monitor en tiempo real. Un unico intervalo global (creado una sola
  * vez, ya que este modulo se inicializa una unica vez en app.js) hace
- * polling cada POLLING_INTERVAL ms. Cada ciclo agrega una fila con el
- * valor formateado de cada variable habilitada. La bandera isReading evita
+ * polling cada POLLING_INTERVAL ms. Cada ciclo lee TODAS las conexiones y
+ * agrega una fila con el valor formateado de cada variable habilitada
+ * (columnas agrupadas por conexion; "SIN CONEXIÓN" si su equipo no esta
+ * activo). La bandera isReading evita
  * solapar lecturas si una tarda mas de lo esperado.
  */
 const RealtimeMonitorView = (() => {
@@ -77,20 +79,23 @@ const RealtimeMonitorView = (() => {
       `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
 
-  function updateStatusUI(status) {
-    const detail = status.status === 'error' ? status.lastError : null;
-    StatusIndicator.apply(
+  /**
+   * Pinta el resumen de todas las conexiones (overview.summary) y reparte
+   * el estado por conexion a la pantalla Conexiones.
+   */
+  function updateStatusUI(overview) {
+    if (!overview || !overview.summary) return;
+    const { summary } = overview;
+    StatusIndicator.applySummary(
       document.getElementById('monitor-status-dot'),
       document.getElementById('monitor-status-text'),
-      status.status,
-      detail
+      summary
     );
-    StatusIndicator.applyGlobal(status.status, detail);
-    if (typeof status.totalReads === 'number') {
-      document.getElementById('monitor-read-count').textContent = status.totalReads;
-    }
-    if (typeof status.totalErrors === 'number') {
-      document.getElementById('monitor-error-count').textContent = status.totalErrors;
+    StatusIndicator.applyGlobalSummary(summary);
+    document.getElementById('monitor-read-count').textContent = summary.totalReads;
+    document.getElementById('monitor-error-count').textContent = summary.totalErrors;
+    if (typeof ModbusConfigView !== 'undefined') {
+      ModbusConfigView.applyOverview(overview);
     }
   }
 
@@ -101,18 +106,28 @@ const RealtimeMonitorView = (() => {
 
   /**
    * Reconstruye las columnas de la tabla a partir de las variables
-   * habilitadas actuales. Se llama al iniciar/reanudar, no en cada ciclo,
-   * para no perder la vista de la tabla mientras el monitoreo esta activo.
+   * habilitadas actuales, agrupadas por conexion. Se llama al
+   * iniciar/reanudar y cuando cambian conexiones o variables, no en cada
+   * ciclo, para no perder la vista de la tabla mientras se monitorea.
    */
   async function rebuildColumns() {
     try {
-      const { variables } = await window.electronAPI.listVariables();
+      const [{ connections }, { variables }] = await Promise.all([
+        window.electronAPI.listConnections(),
+        window.electronAPI.listVariables()
+      ]);
       const enabled = variables.filter((v) => v.habilitada);
-      table.setColumns(VariableColumns.build(enabled, { title: 'Tiempo', field: 'tiempo', width: 170, frozen: true }));
+      table.setColumns(VariableColumns.build(
+        enabled,
+        { title: 'Tiempo', field: 'tiempo', width: 170, frozen: true },
+        null,
+        null,
+        connections
+      ));
       // Valores en Vivo comparte este mismo ciclo de vida: reconstruye sus
-      // columnas cada vez que el monitor lo hace (al iniciar/reanudar).
+      // columnas cada vez que el monitor lo hace.
       if (typeof LiveValuesView !== 'undefined') {
-        LiveValuesView.rebuildColumns(enabled);
+        LiveValuesView.rebuildColumns(enabled, connections);
       }
     } catch (err) {
       console.error('No se pudieron cargar las variables para el monitor:', err);
@@ -142,16 +157,14 @@ const RealtimeMonitorView = (() => {
       const response = await window.electronAPI.readVariables();
 
       if (!response.success) {
-        if (response.status) {
-          updateStatusUI(response.status);
-        }
+        updateStatusUI(response.overview);
         if (typeof LiveValuesView !== 'undefined') {
           LiveValuesView.update(response);
         }
         return;
       }
 
-      updateStatusUI(response.status);
+      updateStatusUI(response.overview);
 
       const now = new Date();
       rowIdCounter += 1;

@@ -1,108 +1,300 @@
 /**
- * Modulo Configuracion Modbus. Permite editar y guardar la configuracion en
- * modbus-config.json (via IPC), probar la conexion, y conectar/desconectar
- * la conexion Modbus TCP unica que mantiene el proceso principal.
+ * Modulo Conexiones Modbus. Administra VARIAS conexiones Modbus TCP (una
+ * por equipo): tabla con su estado en vivo, modal de alta/edicion, prueba
+ * de conexion, conectar/desconectar cada una o todas, y exportar/importar
+ * la configuracion completa (conexiones + variables).
+ *
+ * Toda la validacion se repite en el proceso principal; aqui solo se hace
+ * una validacion temprana para dar feedback inmediato.
  */
 const ModbusConfigView = (() => {
-  const BUTTON_IDS = [
-    'btn-save-config',
-    'btn-test-connection',
-    'btn-connect',
-    'btn-disconnect',
+  const TOOLBAR_BUTTON_IDS = [
+    'btn-new-connection',
+    'btn-connect-all',
+    'btn-disconnect-all',
     'btn-export-config',
     'btn-import-config'
   ];
+  const DEFAULTS = { port: 502, unitId: 1, timeout: 3000 };
+
+  let table = null;
+  // Tabulator termina de inicializarse de forma asincrona (evento
+  // tableBuilt); llamar a redraw()/updateData() antes de eso rompe la tabla.
+  let tableReady = false;
+  let formModal = null;
+  let deleteModal = null;
+  let pendingDeleteId = null;
+  let busy = false;
 
   function render() {
     const container = document.querySelector('#view-modbus-config .container-fluid');
     container.innerHTML = `
-      <div class="row">
-        <div class="col-lg-6">
-          <div class="d-flex justify-content-end gap-2 mb-2">
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-export-config">Exportar configuración</button>
-            <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-import-config">Importar configuración</button>
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h5 class="m-0">Conexiones Modbus TCP</h5>
+        <div class="d-flex flex-wrap gap-2">
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-export-config">Exportar configuración</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-import-config">Importar configuración</button>
+          <button type="button" class="btn btn-outline-success btn-sm" id="btn-connect-all">Conectar todas</button>
+          <button type="button" class="btn btn-outline-danger btn-sm" id="btn-disconnect-all">Desconectar todas</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-new-connection">+ Nueva conexión</button>
+        </div>
+      </div>
+      <div id="modbus-config-alert" class="alert d-none" role="alert"></div>
+      <div id="connections-table" class="card border-0 shadow-sm"></div>
+      <div class="form-text mt-2">Cada conexión es un equipo (IP + puerto + Unit ID). Las variables se asignan a una conexión desde la pantalla Variables.</div>
+
+      <div class="modal fade" id="connection-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+          <div class="modal-content">
+            <form id="connection-form" novalidate>
+              <div class="modal-header">
+                <h5 class="modal-title" id="connection-modal-title">Nueva conexión</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+              </div>
+              <div class="modal-body">
+                <input type="hidden" id="conn-id" />
+                <div class="mb-3">
+                  <label for="conn-nombre" class="form-label">Nombre</label>
+                  <input type="text" class="form-control" id="conn-nombre" maxlength="60" placeholder="PLC Compresor 1" required />
+                </div>
+                <div class="mb-3">
+                  <label for="conn-ip" class="form-label">Dirección IP del dispositivo</label>
+                  <input type="text" class="form-control" id="conn-ip" placeholder="192.168.1.100" required />
+                </div>
+                <div class="row">
+                  <div class="col-4 mb-3">
+                    <label for="conn-port" class="form-label">Puerto TCP</label>
+                    <input type="number" class="form-control" id="conn-port" min="1" max="65535" required />
+                  </div>
+                  <div class="col-4 mb-3">
+                    <label for="conn-unit-id" class="form-label">Unit ID</label>
+                    <input type="number" class="form-control" id="conn-unit-id" min="0" max="255" required />
+                  </div>
+                  <div class="col-4 mb-3">
+                    <label for="conn-timeout" class="form-label">Timeout (ms)</label>
+                    <input type="number" class="form-control" id="conn-timeout" min="100" required />
+                  </div>
+                </div>
+                <div id="connection-form-alert" class="alert d-none mb-0" role="alert"></div>
+              </div>
+              <div class="modal-footer">
+                <button type="button" class="btn btn-outline-secondary me-auto" id="btn-test-connection-form">Probar conexión</button>
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="submit" class="btn btn-primary" id="btn-save-connection">Guardar</button>
+              </div>
+            </form>
           </div>
-          <form id="modbus-config-form" class="card p-4 shadow-sm border-0">
-            <div class="mb-3">
-              <label for="cfg-ip" class="form-label">Dirección IP del dispositivo</label>
-              <input type="text" class="form-control" id="cfg-ip" placeholder="192.168.1.100" required />
-            </div>
-            <div class="row">
-              <div class="col-6 mb-3">
-                <label for="cfg-port" class="form-label">Puerto TCP</label>
-                <input type="number" class="form-control" id="cfg-port" value="502" min="1" max="65535" required />
-              </div>
-              <div class="col-6 mb-3">
-                <label for="cfg-unit-id" class="form-label">Unit ID (esclavo)</label>
-                <input type="number" class="form-control" id="cfg-unit-id" value="1" min="0" max="255" required />
-              </div>
-            </div>
-            <div class="mb-3">
-              <label for="cfg-timeout" class="form-label">Timeout (ms)</label>
-              <input type="number" class="form-control" id="cfg-timeout" value="3000" min="100" required />
-            </div>
+        </div>
+      </div>
 
-            <div class="d-flex align-items-center gap-2 mb-3">
-              <span class="status-dot status-disconnected" id="cfg-status-dot"></span>
-              <span id="cfg-status-text">Desconectado</span>
+      <div class="modal fade" id="delete-connection-modal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h5 class="modal-title">Confirmar eliminación</h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
             </div>
-
-            <div id="modbus-config-alert" class="alert d-none" role="alert"></div>
-
-            <div class="d-flex flex-wrap gap-2">
-              <button type="submit" class="btn btn-primary" id="btn-save-config">Guardar configuración</button>
-              <button type="button" class="btn btn-outline-secondary" id="btn-test-connection">Probar conexión</button>
-              <button type="button" class="btn btn-success" id="btn-connect">Conectar</button>
-              <button type="button" class="btn btn-outline-danger" id="btn-disconnect">Desconectar</button>
+            <div class="modal-body">
+              ¿Eliminar la conexión <strong id="delete-connection-name"></strong>? Esta acción no se puede deshacer.
             </div>
-          </form>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+              <button type="button" class="btn btn-danger" id="btn-confirm-delete-connection">Eliminar</button>
+            </div>
+          </div>
         </div>
       </div>
     `;
+
+    table = new Tabulator('#connections-table', {
+      layout: 'fitColumns',
+      placeholder: 'Sin conexiones. Pulsa "+ Nueva conexión" para agregar un equipo.',
+      data: [],
+      columns: [
+        {
+          title: 'Estado',
+          field: 'status',
+          minWidth: 170,
+          formatter: (cell) => {
+            const row = cell.getRow().getData();
+            const text = StatusIndicator.label(row.status);
+            const tip = row.status === 'error' && row.lastError ? ` title="${escapeHtml(row.lastError)}"` : '';
+            return `<span class="d-inline-flex align-items-center gap-2"${tip}>` +
+              `<span class="status-dot ${StatusIndicator.dotClass(row.status)}"></span>${escapeHtml(text)}</span>`;
+          }
+        },
+        { title: 'Nombre', field: 'nombre', minWidth: 150, formatter: (cell) => escapeHtml(cell.getValue()) },
+        { title: 'IP', field: 'ip', width: 140 },
+        { title: 'Puerto', field: 'port', hozAlign: 'right', width: 85 },
+        { title: 'Unit ID', field: 'unitId', hozAlign: 'right', width: 85 },
+        { title: 'Timeout', field: 'timeout', hozAlign: 'right', width: 95, formatter: (cell) => `${cell.getValue()} ms` },
+        { title: 'Variables', field: 'variableCount', hozAlign: 'right', width: 95 },
+        {
+          title: 'Acciones',
+          field: 'acciones',
+          width: 330,
+          hozAlign: 'center',
+          headerSort: false,
+          formatter: (cell) => {
+            const row = cell.getRow().getData();
+            const active = row.status === 'connected' || row.status === 'connecting';
+            const toggle = active
+              ? '<button class="btn btn-sm btn-outline-danger me-1 action-disconnect">Desconectar</button>'
+              : '<button class="btn btn-sm btn-outline-success me-1 action-connect">Conectar</button>';
+            return `${toggle}
+              <button class="btn btn-sm btn-outline-secondary me-1 action-test">Probar</button>
+              <button class="btn btn-sm btn-outline-primary me-1 action-edit">Editar</button>
+              <button class="btn btn-sm btn-outline-danger action-delete">Eliminar</button>`;
+          },
+          cellClick: (event, cell) => {
+            if (busy) return;
+            const row = cell.getRow().getData();
+            const cls = event.target.classList;
+            if (cls.contains('action-connect')) handleConnect(row);
+            else if (cls.contains('action-disconnect')) handleDisconnect(row);
+            else if (cls.contains('action-test')) handleTestRow(row);
+            else if (cls.contains('action-edit')) openEditModal(row);
+            else if (cls.contains('action-delete')) openDeleteModal(row);
+          }
+        }
+      ]
+    });
+    table.on('tableBuilt', () => {
+      tableReady = true;
+    });
+
+    formModal = new bootstrap.Modal(document.getElementById('connection-modal'));
+    deleteModal = new bootstrap.Modal(document.getElementById('delete-connection-modal'));
   }
 
-  function setBusy(busy) {
-    BUTTON_IDS.forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.disabled = busy;
-      }
-    });
-  }
+  // ---------- alertas y estado ocupado ----------
 
   function showAlert(message, type) {
-    const alertEl = document.getElementById('modbus-config-alert');
-    if (!alertEl) return;
-    alertEl.className = `alert alert-${type}`;
-    alertEl.textContent = message;
-    alertEl.classList.remove('d-none');
+    const el = document.getElementById('modbus-config-alert');
+    if (!el) return;
+    el.className = `alert alert-${type}`;
+    el.textContent = message;
+    el.classList.remove('d-none');
   }
 
   function hideAlert() {
-    const alertEl = document.getElementById('modbus-config-alert');
-    if (alertEl) alertEl.classList.add('d-none');
+    const el = document.getElementById('modbus-config-alert');
+    if (el) el.classList.add('d-none');
   }
 
-  function fillForm(config) {
-    document.getElementById('cfg-ip').value = config.ip;
-    document.getElementById('cfg-port').value = config.port;
-    document.getElementById('cfg-unit-id').value = config.unitId;
-    document.getElementById('cfg-timeout').value = config.timeout;
+  function showFormAlert(message, type) {
+    const el = document.getElementById('connection-form-alert');
+    el.className = `alert alert-${type || 'danger'} mb-0`;
+    el.textContent = message;
+    el.classList.remove('d-none');
   }
+
+  function hideFormAlert() {
+    document.getElementById('connection-form-alert').classList.add('d-none');
+  }
+
+  function setBusy(value) {
+    busy = value;
+    TOOLBAR_BUTTON_IDS.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = value;
+    });
+    const tableEl = document.getElementById('connections-table');
+    if (tableEl) tableEl.classList.toggle('opacity-50', value);
+  }
+
+  // ---------- datos ----------
+
+  /**
+   * Recarga la tabla completa: conexiones, su estado y cuantas variables
+   * tiene asignadas cada una.
+   */
+  async function reload() {
+    if (!table) return;
+    try {
+      const [{ connections, recovered, recoveryMessage }, overview, { variables }] = await Promise.all([
+        window.electronAPI.listConnections(),
+        window.electronAPI.getModbusStatus(),
+        window.electronAPI.listVariables()
+      ]);
+      const statusById = new Map(overview.connections.map((s) => [s.id, s]));
+      const rows = connections.map((c) => {
+        const st = statusById.get(c.id) || {};
+        return {
+          ...c,
+          status: st.status || 'disconnected',
+          lastError: st.lastError || null,
+          variableCount: variables.filter((v) => v.conexionId === c.id).length
+        };
+      });
+      await table.setData(rows);
+      StatusIndicator.applyGlobalSummary(overview.summary);
+      if (recovered) {
+        showAlert(recoveryMessage, 'warning');
+      }
+    } catch (err) {
+      showAlert('No se pudieron cargar las conexiones: ' + err.message, 'danger');
+    }
+  }
+
+  /**
+   * Actualiza solo el estado de cada fila (lo llama el ciclo de lectura
+   * cada 5 s), sin reconstruir la tabla.
+   */
+  function applyOverview(overview) {
+    if (!overview) return;
+    StatusIndicator.applyGlobalSummary(overview.summary);
+    if (!table || !tableReady) return;
+    overview.connections.forEach((s) => {
+      const row = table.getRow(s.id);
+      if (!row) return;
+      const data = row.getData();
+      if (data.status === s.status && data.lastError === s.lastError) return;
+      row.update({ status: s.status, lastError: s.lastError });
+      row.reformat();
+    });
+  }
+
+  function setRowStatus(id, status) {
+    if (!table || !tableReady) return;
+    const row = table.getRow(id);
+    if (row) {
+      row.update({ status, lastError: null });
+      row.reformat();
+    }
+  }
+
+  // ---------- formulario ----------
 
   function readForm() {
     return {
-      ip: document.getElementById('cfg-ip').value.trim(),
-      port: Number(document.getElementById('cfg-port').value),
-      unitId: Number(document.getElementById('cfg-unit-id').value),
-      timeout: Number(document.getElementById('cfg-timeout').value)
+      id: document.getElementById('conn-id').value || null,
+      nombre: document.getElementById('conn-nombre').value.trim(),
+      ip: document.getElementById('conn-ip').value.trim(),
+      port: Number(document.getElementById('conn-port').value),
+      unitId: Number(document.getElementById('conn-unit-id').value),
+      timeout: Number(document.getElementById('conn-timeout').value)
     };
   }
 
-  function clientSideErrors(config) {
+  function fillForm(c) {
+    document.getElementById('conn-id').value = c.id || '';
+    document.getElementById('conn-nombre').value = c.nombre || '';
+    document.getElementById('conn-ip').value = c.ip || '';
+    document.getElementById('conn-port').value = c.port;
+    document.getElementById('conn-unit-id').value = c.unitId;
+    document.getElementById('conn-timeout').value = c.timeout;
+    hideFormAlert();
+  }
+
+  function clientSideErrors(config, requireName) {
     const errors = [];
-    if (!config.ip) {
-      errors.push('La dirección IP es obligatoria.');
+    if (requireName && !config.nombre) {
+      errors.push('El nombre de la conexión es obligatorio.');
+    }
+    if (!/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(config.ip) ||
+        config.ip.split('.').some((p) => Number(p) > 255)) {
+      errors.push('La dirección IP no es válida (ej. 192.168.1.100).');
     }
     if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) {
       errors.push('El puerto debe ser un número entero entre 1 y 65535.');
@@ -116,66 +308,86 @@ const ModbusConfigView = (() => {
     return errors;
   }
 
-  function updateStatusUI(status) {
-    const detail = status.status === 'error' ? status.lastError : null;
-    StatusIndicator.apply(
-      document.getElementById('cfg-status-dot'),
-      document.getElementById('cfg-status-text'),
-      status.status,
-      detail
-    );
-    StatusIndicator.applyGlobal(status.status, detail);
+  function openCreateModal() {
+    document.getElementById('connection-form').reset();
+    const count = table ? table.getDataCount() : 0;
+    fillForm({ id: '', nombre: `Conexión ${count + 1}`, ip: '', ...DEFAULTS });
+    document.getElementById('connection-modal-title').textContent = 'Nueva conexión';
+    formModal.show();
   }
 
-  /**
-   * Guarda la configuracion actual del formulario. Se reutiliza antes de
-   * probar/conectar para que esas acciones siempre operen sobre los valores
-   * mas recientes del formulario, ya que el proceso principal lee la
-   * configuracion desde el archivo, no recibe parametros en esos canales.
-   */
-  async function saveCurrentForm(showSuccessAlert) {
-    const config = readForm();
-    const errors = clientSideErrors(config);
-    if (errors.length > 0) {
-      showAlert(errors.join(' '), 'danger');
-      return null;
-    }
-
-    const result = await window.electronAPI.saveModbusConfig(config);
-    if (!result.success) {
-      showAlert((result.errors || ['No se pudo guardar la configuración.']).join(' '), 'danger');
-      return null;
-    }
-    if (showSuccessAlert) {
-      showAlert('Configuración guardada correctamente.', 'success');
-    }
-    return result.config;
+  function openEditModal(row) {
+    fillForm(row);
+    document.getElementById('connection-modal-title').textContent = 'Editar conexión';
+    formModal.show();
   }
 
-  async function handleSubmit(event) {
+  async function handleFormSubmit(event) {
     event.preventDefault();
-    hideAlert();
-    setBusy(true);
+    hideFormAlert();
+    const connection = readForm();
+    const errors = clientSideErrors(connection, true);
+    if (errors.length > 0) {
+      showFormAlert(errors.join(' '));
+      return;
+    }
+
+    const saveBtn = document.getElementById('btn-save-connection');
+    saveBtn.disabled = true;
     try {
-      await saveCurrentForm(true);
+      const result = connection.id
+        ? await window.electronAPI.updateConnection(connection)
+        : await window.electronAPI.createConnection(connection);
+      if (!result.success) {
+        showFormAlert((result.errors || ['No se pudo guardar la conexión.']).join(' '));
+        return;
+      }
+      formModal.hide();
+      showAlert(connection.id ? 'Conexión actualizada correctamente.' : 'Conexión creada correctamente. Pulsa "Conectar" para empezar a leerla.', 'success');
+      notifyConfigChanged();
     } catch (err) {
-      showAlert('Error inesperado al guardar: ' + err.message, 'danger');
+      showFormAlert('Error inesperado al guardar: ' + err.message);
     } finally {
-      setBusy(false);
+      saveBtn.disabled = false;
     }
   }
 
-  async function handleTestConnection() {
+  async function handleTestForm() {
+    hideFormAlert();
+    const config = readForm();
+    const errors = clientSideErrors(config, false);
+    if (errors.length > 0) {
+      showFormAlert(errors.join(' '));
+      return;
+    }
+    const btn = document.getElementById('btn-test-connection-form');
+    btn.disabled = true;
+    showFormAlert('Probando conexión…', 'secondary');
+    try {
+      const result = await window.electronAPI.testModbusConnection(config);
+      if (result.success) {
+        showFormAlert('Conexión exitosa: el dispositivo respondió correctamente.', 'success');
+      } else {
+        showFormAlert('No se pudo establecer conexión: ' + result.message, 'danger');
+      }
+    } catch (err) {
+      showFormAlert('Error inesperado al probar la conexión: ' + err.message, 'danger');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---------- acciones por fila ----------
+
+  async function handleTestRow(row) {
     hideAlert();
     setBusy(true);
     try {
-      const saved = await saveCurrentForm(false);
-      if (!saved) return;
-      const result = await window.electronAPI.testModbusConnection();
+      const result = await window.electronAPI.testModbusConnection(row);
       if (result.success) {
-        showAlert('Conexión exitosa: el dispositivo respondió correctamente.', 'success');
+        showAlert(`"${row.nombre}": el dispositivo respondió correctamente.`, 'success');
       } else {
-        showAlert('No se pudo establecer conexión: ' + result.message, 'danger');
+        showAlert(`"${row.nombre}": no se pudo establecer conexión: ${result.message}`, 'danger');
       }
     } catch (err) {
       showAlert('Error inesperado al probar la conexión: ' + err.message, 'danger');
@@ -184,23 +396,98 @@ const ModbusConfigView = (() => {
     }
   }
 
-  async function handleConnect() {
+  async function handleConnect(row) {
     hideAlert();
     setBusy(true);
+    setRowStatus(row.id, 'connecting');
     try {
-      const saved = await saveCurrentForm(false);
-      if (!saved) return;
-      updateStatusUI({ status: 'connecting' });
-      const result = await window.electronAPI.connectModbus();
-      updateStatusUI(result.status);
+      const result = await window.electronAPI.connectModbus(row.id);
+      applyOverview(result.overview);
       if (result.success) {
-        showAlert('Conectado correctamente al dispositivo.', 'success');
+        showAlert(`Conectado correctamente a "${row.nombre}".`, 'success');
         if (typeof RealtimeMonitorView !== 'undefined') {
           RealtimeMonitorView.start();
         }
       } else {
-        showAlert('No se pudo conectar: ' + (result.errors || ['error desconocido']).join(' '), 'danger');
+        showAlert(`No se pudo conectar a "${row.nombre}": ${(result.errors || ['error desconocido']).join(' ')}`, 'danger');
       }
+    } catch (err) {
+      showAlert('Error inesperado al conectar: ' + err.message, 'danger');
+    } finally {
+      setBusy(false);
+      refreshDashboard();
+    }
+  }
+
+  async function handleDisconnect(row) {
+    hideAlert();
+    setBusy(true);
+    try {
+      const result = await window.electronAPI.disconnectModbus(row.id);
+      applyOverview(result.overview);
+      showAlert(`Conexión "${row.nombre}" cerrada.`, 'secondary');
+    } catch (err) {
+      showAlert('Error inesperado al desconectar: ' + err.message, 'danger');
+    } finally {
+      setBusy(false);
+      refreshDashboard();
+    }
+  }
+
+  function openDeleteModal(row) {
+    pendingDeleteId = row.id;
+    document.getElementById('delete-connection-name').textContent = row.nombre;
+    deleteModal.show();
+  }
+
+  async function handleConfirmDelete() {
+    if (!pendingDeleteId) return;
+    const btn = document.getElementById('btn-confirm-delete-connection');
+    btn.disabled = true;
+    try {
+      const result = await window.electronAPI.deleteConnection(pendingDeleteId);
+      deleteModal.hide();
+      if (result.success) {
+        showAlert('Conexión eliminada correctamente.', 'success');
+        notifyConfigChanged();
+      } else {
+        showAlert((result.errors || ['No se pudo eliminar la conexión.']).join(' '), 'danger');
+      }
+    } catch (err) {
+      showAlert('Error inesperado al eliminar: ' + err.message, 'danger');
+    } finally {
+      btn.disabled = false;
+      pendingDeleteId = null;
+    }
+  }
+
+  // ---------- acciones globales ----------
+
+  async function connectAll(silentIfOk) {
+    if (table && tableReady) {
+      table.getRows().forEach((r) => {
+        const st = r.getData().status;
+        if (st !== 'connected') setRowStatus(r.getData().id, 'connecting');
+      });
+    }
+    const result = await window.electronAPI.connectAllModbus();
+    applyOverview(result.overview);
+    if (!result.success) {
+      showAlert('No se pudo conectar a: ' + result.errors.join(' · '), 'warning');
+    } else if (!silentIfOk) {
+      showAlert('Todas las conexiones están activas.', 'success');
+    }
+    if (result.overview.summary.connected > 0 && typeof RealtimeMonitorView !== 'undefined') {
+      RealtimeMonitorView.start();
+    }
+    refreshDashboard();
+  }
+
+  async function handleConnectAll() {
+    hideAlert();
+    setBusy(true);
+    try {
+      await connectAll(false);
     } catch (err) {
       showAlert('Error inesperado al conectar: ' + err.message, 'danger');
     } finally {
@@ -208,13 +495,13 @@ const ModbusConfigView = (() => {
     }
   }
 
-  async function handleDisconnect() {
+  async function handleDisconnectAll() {
     hideAlert();
     setBusy(true);
     try {
-      const result = await window.electronAPI.disconnectModbus();
-      updateStatusUI(result.status);
-      showAlert('Conexión cerrada.', 'secondary');
+      const result = await window.electronAPI.disconnectAllModbus();
+      applyOverview(result.overview);
+      showAlert('Todas las conexiones fueron cerradas.', 'secondary');
       if (typeof RealtimeMonitorView !== 'undefined') {
         RealtimeMonitorView.pause();
       }
@@ -222,6 +509,7 @@ const ModbusConfigView = (() => {
       showAlert('Error inesperado al desconectar: ' + err.message, 'danger');
     } finally {
       setBusy(false);
+      refreshDashboard();
     }
   }
 
@@ -230,9 +518,7 @@ const ModbusConfigView = (() => {
     setBusy(true);
     try {
       const result = await window.electronAPI.exportConfig();
-      if (result.canceled) {
-        return;
-      }
+      if (result.canceled) return;
       if (!result.success) {
         showAlert((result.errors || ['No se pudo exportar la configuración.']).join(' '), 'danger');
         return;
@@ -250,35 +536,22 @@ const ModbusConfigView = (() => {
     setBusy(true);
     try {
       const result = await window.electronAPI.importConfig();
-      if (result.canceled) {
-        return;
-      }
+      if (result.canceled) return;
       if (!result.success) {
         showAlert((result.errors || ['No se pudo importar la configuración.']).join(' '), 'danger');
         return;
       }
-
-      // Si habia una conexion activa, se cierra para forzar una reconexion
-      // limpia con la configuracion recien importada (puede apuntar a otro
-      // dispositivo por completo).
-      const currentStatus = await window.electronAPI.getModbusStatus();
-      if (currentStatus.status === 'connected' || currentStatus.status === 'connecting') {
-        await window.electronAPI.disconnectModbus();
-        if (typeof RealtimeMonitorView !== 'undefined') {
-          RealtimeMonitorView.pause();
-        }
-      }
-
-      // Refresca las otras pantallas que dependen de esta configuracion.
-      if (typeof VariablesView !== 'undefined') {
-        VariablesView.reload();
-      }
+      // El proceso principal ya cerro todas las sesiones (las conexiones
+      // importadas pueden apuntar a otros equipos).
       if (typeof RealtimeMonitorView !== 'undefined') {
-        RealtimeMonitorView.refreshColumns();
+        RealtimeMonitorView.pause();
       }
-
-      showAlert(`Configuración importada correctamente (${result.variables.length} variable(s)).`, 'success');
-      await loadInitialData();
+      notifyConfigChanged();
+      showAlert(
+        `Configuración importada: ${result.connections.length} conexión(es) y ${result.variables.length} variable(s). ` +
+        'Pulsa "Conectar todas" para empezar a leer.',
+        'success'
+      );
     } catch (err) {
       showAlert('Error inesperado al importar: ' + err.message, 'danger');
     } finally {
@@ -286,59 +559,38 @@ const ModbusConfigView = (() => {
     }
   }
 
+  function refreshDashboard() {
+    if (typeof Dashboard !== 'undefined') Dashboard.refresh();
+  }
+
   function attachHandlers() {
-    document.getElementById('modbus-config-form').addEventListener('submit', handleSubmit);
-    document.getElementById('btn-test-connection').addEventListener('click', handleTestConnection);
-    document.getElementById('btn-connect').addEventListener('click', handleConnect);
-    document.getElementById('btn-disconnect').addEventListener('click', handleDisconnect);
+    document.getElementById('btn-new-connection').addEventListener('click', openCreateModal);
+    document.getElementById('btn-connect-all').addEventListener('click', handleConnectAll);
+    document.getElementById('btn-disconnect-all').addEventListener('click', handleDisconnectAll);
     document.getElementById('btn-export-config').addEventListener('click', handleExportConfig);
     document.getElementById('btn-import-config').addEventListener('click', handleImportConfig);
+    document.getElementById('connection-form').addEventListener('submit', handleFormSubmit);
+    document.getElementById('btn-test-connection-form').addEventListener('click', handleTestForm);
+    document.getElementById('btn-confirm-delete-connection').addEventListener('click', handleConfirmDelete);
   }
 
-  async function loadInitialData() {
-    setBusy(true);
-    let loadedConfig = null;
-    try {
-      const { config, recovered, recoveryMessage } = await window.electronAPI.getModbusConfig();
-      fillForm(config);
-      loadedConfig = config;
-      if (recovered) {
-        showAlert(recoveryMessage, 'warning');
-      }
-    } catch (err) {
-      showAlert('No se pudo cargar la configuración guardada: ' + err.message, 'danger');
-    }
-
-    let status = null;
-    try {
-      status = await window.electronAPI.getModbusStatus();
-      updateStatusUI(status);
-    } catch (err) {
-      // La consulta de estado no es crítica para mostrar el formulario.
-    } finally {
-      setBusy(false);
-    }
-
-    // Auto-conectar al iniciar la app si ya existe una configuración
-    // completa y valida guardada, y todavia no hay una conexion activa.
-    if (loadedConfig && status && status.status !== 'connected' && status.status !== 'connecting') {
-      const errors = clientSideErrors({
-        ip: String(loadedConfig.ip || '').trim(),
-        port: Number(loadedConfig.port),
-        unitId: Number(loadedConfig.unitId),
-        timeout: Number(loadedConfig.timeout)
-      });
-      if (errors.length === 0) {
-        handleConnect();
-      }
-    }
-  }
-
-  function init() {
+  async function init() {
     render();
     attachHandlers();
-    loadInitialData();
+    Navigation.onShow('modbus-config', () => {
+      reload().then(() => {
+        if (table && tableReady) table.redraw(true);
+      });
+    });
+    await reload();
+    // Al iniciar la app se conectan automaticamente todas las conexiones
+    // guardadas (igual que antes se conectaba la conexion unica).
+    try {
+      await connectAll(true);
+    } catch (err) {
+      showAlert('Error inesperado al conectar: ' + err.message, 'danger');
+    }
   }
 
-  return { init };
+  return { init, reload, applyOverview };
 })();

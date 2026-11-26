@@ -7,7 +7,7 @@ const Navigation = (() => {
 
   const VIEW_TITLES = {
     dashboard: 'Dashboard',
-    'modbus-config': 'Configuración de Conexión',
+    'modbus-config': 'Conexiones Modbus',
     variables: 'Variables',
     'realtime-monitor': 'Monitor en tiempo real',
     'live-values': 'Valores en vivo'

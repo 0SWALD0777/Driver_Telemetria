@@ -5,6 +5,7 @@ const { registerVariablesIpc } = require('./src/main/ipc/variablesIpc');
 const { registerAuthIpc } = require('./src/main/ipc/authIpc');
 const { registerSettingsIpc } = require('./src/main/ipc/settingsIpc');
 const modbusService = require('./src/main/services/modbusService');
+const migrationService = require('./src/main/services/migrationService');
 const logger = require('./src/main/utils/logger');
 
 let mainWindow = null;
@@ -35,6 +36,8 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // Convierte los datos de la version de una sola conexion, si hace falta.
+  migrationService.migrate();
   registerModbusIpc();
   registerVariablesIpc();
   registerAuthIpc();
@@ -54,14 +57,14 @@ app.on('window-all-closed', () => {
   }
 });
 
-// Cierra la conexion Modbus correctamente antes de terminar el proceso.
+// Cierra todas las conexiones Modbus correctamente antes de terminar el proceso.
 app.on('before-quit', (event) => {
   if (isQuitting) {
     return;
   }
   event.preventDefault();
   isQuitting = true;
-  modbusService.disconnect()
+  modbusService.disconnectAll()
     .catch((err) => logger.error(`Error al desconectar durante el cierre: ${err.message}`))
     .finally(() => app.quit());
 });

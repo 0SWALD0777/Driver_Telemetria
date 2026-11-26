@@ -12,12 +12,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     node: process.versions.node
   }),
 
-  // Configuración y conexión Modbus
-  getModbusConfig: () => ipcRenderer.invoke('modbus:get-config'),
-  saveModbusConfig: (config) => ipcRenderer.invoke('modbus:save-config', config),
-  testModbusConnection: () => ipcRenderer.invoke('modbus:test-connection'),
-  connectModbus: () => ipcRenderer.invoke('modbus:connect'),
-  disconnectModbus: () => ipcRenderer.invoke('modbus:disconnect'),
+  // Conexiones Modbus (CRUD)
+  listConnections: () => ipcRenderer.invoke('connections:list'),
+  createConnection: (connection) => ipcRenderer.invoke('connections:create', connection),
+  updateConnection: (connection) => ipcRenderer.invoke('connections:update', connection),
+  deleteConnection: (id) => ipcRenderer.invoke('connections:delete', id),
+
+  // Estado y control de las conexiones Modbus
+  testModbusConnection: (config) => ipcRenderer.invoke('modbus:test-connection', config),
+  connectModbus: (id) => ipcRenderer.invoke('modbus:connect', id),
+  connectAllModbus: () => ipcRenderer.invoke('modbus:connect-all'),
+  disconnectModbus: (id) => ipcRenderer.invoke('modbus:disconnect', id),
+  disconnectAllModbus: () => ipcRenderer.invoke('modbus:disconnect-all'),
   getModbusStatus: () => ipcRenderer.invoke('modbus:get-status'),
   readVariables: () => ipcRenderer.invoke('modbus:read-variables'),
 
